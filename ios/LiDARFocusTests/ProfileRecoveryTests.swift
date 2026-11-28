@@ -47,7 +47,10 @@ final class ProfileRecoveryTests: XCTestCase {
 
     func testPartialClearCannotOverwriteCompleteRecoveryCopy() {
         withStore { store, _ in
-            let original = populate(store)
+            _ = populate(store)
+            store.updateActive { $0.points.append(CalPoint(distance: 2, us: 8000)) }
+            let original = store.active
+            store.updateActive { $0.points.removeLast() }
             store.updateActive { $0.points.removeLast() }
             store.updateActive { $0.points.removeAll() }
             XCTAssertEqual(store.recoveryProfiles, [original])

@@ -174,8 +174,12 @@ final class ProfileStore: ObservableObject {
         for old in previous where !old.points.isEmpty {
             let remaining = profiles.first(where: { $0.id == old.id })?.points ?? []
             guard old.points.contains(where: { !remaining.contains($0) }) else { continue }
-            if let existing = recoveryProfiles.first(where: { $0.id == old.id }),
-               existing.isCalibrated && !old.isCalibrated { continue }
+            if let existing = recoveryProfiles.first(where: { $0.id == old.id }) {
+                if existing.isCalibrated && !old.isCalibrated { continue }
+                // Repeated row deletions must retain the original full set,
+                // rather than shrinking its copy one point at a time.
+                if old.points.allSatisfy({ existing.points.contains($0) }) { continue }
+            }
             recoveryProfiles.removeAll { $0.id == old.id }
             recoveryProfiles.insert(old, at: 0)
         }
