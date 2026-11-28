@@ -559,6 +559,7 @@ struct ProfilesSheet: View {
     @State private var showRename = false
     @State private var deleteTarget: LensProfile?
     @State private var confirmClear = false
+    @State private var recoveryTarget: LensProfile?
 
     var body: some View {
         NavigationStack {
@@ -626,6 +627,17 @@ struct ProfilesSheet: View {
                     }
                 }
                 .id(store.activeID)   // profilváltáskor a lista teljesen újraépül, nem keveredik
+                if !store.recoveryProfiles.isEmpty {
+                    Section("Kalibrációs másolatok") {
+                        ForEach(store.recoveryProfiles) { saved in
+                            Button { recoveryTarget = saved } label: {
+                                Label("\(saved.name) · \(saved.points.count) pont visszaállítása", systemImage: "arrow.uturn.backward")
+                            }
+                        }
+                        Text("Pontok törlése, felülírása vagy motorváltás előtt az app megőrzi a korábbi profilt. A másolat ugyanebben az appban tárolódik; az app törlése ellen nem véd.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
             .scrollContentBackground(.hidden)
             .navigationTitle("Objektívek")
@@ -654,6 +666,15 @@ struct ProfilesSheet: View {
                                 isPresented: $confirmClear, titleVisibility: .visible) {
                 let owner = store.activeID
                 Button("Összes törlése", role: .destructive) { store.update(owner) { $0.points.removeAll() } }
+            }
+            .confirmationDialog("A mentett másolattal felülírod „\(recoveryTarget?.name ?? "")” profilját, a motor típusával és határaival együtt? Ellenőrizd az élességet használat előtt.",
+                                isPresented: Binding(get: { recoveryTarget != nil }, set: { if !$0 { recoveryTarget = nil } }),
+                                titleVisibility: .visible) {
+                Button("Mentett profil visszaállítása") {
+                    if let id = recoveryTarget?.id { store.restoreRecovery(id) }
+                    recoveryTarget = nil
+                }
+                Button("Mégse", role: .cancel) { recoveryTarget = nil }
             }
             .alert("Átnevezés", isPresented: $showRename) {
                 TextField("Név", text: $renameText)

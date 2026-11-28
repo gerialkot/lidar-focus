@@ -91,38 +91,49 @@ extension LensProfile {
 
 /// Lencseprofilok tárolása (UserDefaults), aktív profil kezelése.
 final class ProfileStore: ObservableObject {
-    @Published var profiles: [LensProfile] { didSet { save() } }
+    @Published var profiles: [LensProfile] {
+        didSet { archiveRemovedPoints(from: oldValue); save() }
+    }
+    @Published private(set) var recoveryProfiles: [LensProfile] = []
     @Published var activeID: UUID {
         didSet {
             // Sosem mutathat törölt profilra (ez okozta a "szellem" profilt és a rossz helyre mentett pontokat)
             if !profiles.contains(where: { $0.id == activeID }) { activeID = profiles[0].id; return }
-            UserDefaults.standard.set(activeID.uuidString, forKey: activeKey)
+            defaults.set(activeID.uuidString, forKey: activeKey)
         }
     }
 
     private let key = "lens.profiles"
     private let activeKey = "lens.active"
+    private let recoveryKey = "lens.profileRecovery"
+    private let defaults: UserDefaults
+    private var restoring = false
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         var loaded: [LensProfile] = []
-        if let data = UserDefaults.standard.data(forKey: key),
+        if let data = defaults.data(forKey: key),
            let p = try? JSONDecoder().decode([LensProfile].self, from: data) {
             loaded = p
         }
         if loaded.isEmpty {
             // Az előző verzió kalibrációjának átvétele
             var first = LensProfile(name: "Alap objektív")
-            if let data = UserDefaults.standard.data(forKey: "calibration.points"),
+            if let data = defaults.data(forKey: "calibration.points"),
                let pts = try? JSONDecoder().decode([CalPoint].self, from: data) {
                 first = LensProfile(name: "Alap objektív", motor: .esp32)
                 first.points = pts
             }
             loaded = [first]
         }
-        UserDefaults.standard.removeObject(forKey: "calibration.points")   // régi kalibráció csak egyszer jöjjön át
-        let savedID = UserDefaults.standard.string(forKey: activeKey).flatMap(UUID.init(uuidString:))
+        defaults.removeObject(forKey: "calibration.points")   // régi kalibráció csak egyszer jöjjön át
+        let savedID = defaults.string(forKey: activeKey).flatMap(UUID.init(uuidString:))
         profiles = loaded
         activeID = loaded.first(where: { $0.id == savedID })?.id ?? loaded[0].id
+        if let data = defaults.data(forKey: recoveryKey),
+           let saved = try? JSONDecoder().decode([LensProfile].self, from: data) {
+            recoveryProfiles = saved
+        }
         save()
     }
 
@@ -156,9 +167,35 @@ final class ProfileStore: ObservableObject {
         if !list.contains(where: { $0.id == activeID }) { activeID = list[0].id }
     }
 
+    /// Preserve the pre-edit profile whenever an existing point is removed or
+    /// replaced. Adding points or renaming a profile cannot replace this copy.
+    private func archiveRemovedPoints(from previous: [LensProfile]) {
+        guard !restoring else { return }
+        for old in previous where !old.points.isEmpty {
+            let remaining = profiles.first(where: { $0.id == old.id })?.points ?? []
+            guard old.points.contains(where: { !remaining.contains($0) }) else { continue }
+            if let existing = recoveryProfiles.first(where: { $0.id == old.id }),
+               existing.isCalibrated && !old.isCalibrated { continue }
+            recoveryProfiles.removeAll { $0.id == old.id }
+            recoveryProfiles.insert(old, at: 0)
+        }
+        if let data = try? JSONEncoder().encode(recoveryProfiles) {
+            defaults.set(data, forKey: recoveryKey)
+        }
+    }
+
+    func restoreRecovery(_ id: UUID) {
+        guard let saved = recoveryProfiles.first(where: { $0.id == id }) else { return }
+        restoring = true
+        defer { restoring = false }
+        if let index = profiles.firstIndex(where: { $0.id == id }) { profiles[index] = saved }
+        else { profiles.append(saved) }
+        activeID = id
+    }
+
     private func save() {
         if let d = try? JSONEncoder().encode(profiles) {
-            UserDefaults.standard.set(d, forKey: key)
+            defaults.set(d, forKey: key)
         }
     }
 }

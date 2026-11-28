@@ -74,12 +74,11 @@ struct MotorConnectionSheet: View {
                     .disabled(ble.calibrating && !ble.calibrationCommandSent)
                 }
             }
-            .confirmationDialog("A motor végigmozgatja az objektívet. Az aktív profil fókuszpontjait utána újra kell rögzíteni.",
+            .confirmationDialog("A motor végigmozgatja az objektívet. A profil fókuszpontjai megmaradnak. Utána ellenőrizd az élességet: ha a végállások változtak, a régi pontok eltérhetnek.",
                                 isPresented: $confirmCalibration, titleVisibility: .visible) {
                 Button("Kalibráció indítása") {
                     if ble.startCalibration() {
                         autoMode = false
-                        store.updateActive { $0.points.removeAll() }
                     }
                 }
                 Button("Mégse", role: .cancel) {}
