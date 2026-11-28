@@ -36,6 +36,7 @@ struct ContentView: View {
     @State private var manualUs: Double = 1500
     @State private var outputUs: Int = 1500
     @State private var showProfiles = false
+    @State private var showMotor = false
     @State private var dragRect: CGRect?
 
     var body: some View {
@@ -86,26 +87,35 @@ struct ContentView: View {
         }
         .onAppear {
             engine.start()
+            ble.configure(motor: store.active.motor)
             clampManual()
         }
         .onReceive(engine.$distance) { d in
-            guard autoMode, let d, let us = store.active.us(for: d) else { return }
+            guard autoMode, !ble.calibrating, ble.motor == store.active.motor,
+                  let d, let us = store.active.us(for: d) else { return }
             outputUs = us
             ble.send(us: us)
         }
         .onChange(of: manualUs) { _, v in
-            guard !autoMode else { return }
+            guard !autoMode, !ble.calibrating, ble.motor == store.active.motor else { return }
             outputUs = Int(v)
             ble.send(us: Int(v))
         }
         .onChange(of: autoMode) { _, auto in
-            if !auto {
+            if !auto && !ble.calibrating && ble.motor == store.active.motor {
                 outputUs = Int(manualUs)
                 ble.send(us: Int(manualUs), force: true)
             }
         }
         .onChange(of: store.activeID) { _, _ in
+            ble.configure(motor: store.active.motor)
             if !store.active.isCalibrated { autoMode = false }
+            clampManual()
+        }
+        .onChange(of: store.active.motor) { _, motor in
+            ble.configure(motor: motor)
+            autoMode = false
+            manualUs = Double(motor.midpoint)
             clampManual()
         }
         .sheet(isPresented: $showProfiles) {
@@ -113,11 +123,16 @@ struct ContentView: View {
                 .presentationDetents([.medium, .large])
                 .presentationBackground(.ultraThinMaterial)
         }
+        .sheet(isPresented: $showMotor) {
+            MotorConnectionSheet(ble: ble, store: store, autoMode: $autoMode)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     private func clampManual() {
         let p = store.active
         manualUs = min(max(manualUs, Double(p.minUs)), Double(p.maxUs))
+        if !autoMode { outputUs = Int(manualUs) }
     }
 
     private func savePoint() {
@@ -130,13 +145,17 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            Pill(icon: ble.connected ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash",
-                 text: ble.connected ? "ESP32" : "Keresés…",
-                 color: ble.connected ? .green : .orange)
+            Button { showMotor = true } label: {
+                Pill(icon: ble.connected ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash",
+                     text: ble.connected ? ble.motor.name : "\(ble.motor.name)…",
+                     color: ble.connected ? .green : .orange, chevron: true)
+            }
+            .buttonStyle(.plain)
             Spacer(minLength: 4)
             Button { showProfiles = true } label: {
                 Pill(icon: "camera.aperture", text: store.active.name, color: .amber, chevron: true)
             }
+            .disabled(ble.calibrating)
             Spacer(minLength: 4)
             Button { engine.clear() } label: {
                 Image(systemName: "xmark")
@@ -155,9 +174,10 @@ struct ContentView: View {
     private var bottomPanel: some View {
         let p = store.active
         return VStack(spacing: 14) {
-            FocusBar(minUs: p.minUs, maxUs: p.maxUs, current: outputUs, marks: p.points.map(\.us))
+            FocusBar(minUs: p.minUs, maxUs: p.maxUs, current: outputUs, marks: p.points.map(\.us), unit: p.motor.unit)
 
             ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
+                .disabled(ble.calibrating)
 
             if autoMode {
                 HStack(spacing: 8) {
@@ -172,6 +192,7 @@ struct ContentView: View {
                     Image(systemName: "circle.dashed").foregroundStyle(.secondary)
                     Slider(value: $manualUs, in: Double(p.minUs)...Double(p.maxUs), step: 1)
                         .tint(.amber)
+                        .disabled(ble.calibrating)
                     Image(systemName: "circle.circle").foregroundStyle(.secondary)
                 }
                 HStack {
@@ -185,7 +206,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.amber)
                     .foregroundStyle(.black)
-                    .disabled(engine.distance == nil)
+                    .disabled(engine.distance == nil || ble.calibrating)
 
                     Text(p.isCalibrated ? "\(p.points.count) pont" : "\(p.points.count)/2 pont")
                         .font(.footnote.monospacedDigit())
@@ -354,13 +375,14 @@ struct FocusBar: View {
     let maxUs: Int
     let current: Int
     let marks: [Int]
+    let unit: String
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
                 Text("FÓKUSZ").font(.caption2.weight(.heavy)).kerning(1.5).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(current) µs").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(current) \(unit)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             GeometryReader { g in
                 let w = g.size.width
@@ -473,10 +495,11 @@ struct ProfilesSheet: View {
                 }
 
                 Section("Aktív: \(store.active.name)") {
-                    Stepper("Szervó min: \(store.active.minUs) µs", value: minBinding,
-                            in: 500...(store.active.maxUs - 50), step: 10)
-                    Stepper("Szervó max: \(store.active.maxUs) µs", value: maxBinding,
-                            in: (store.active.minUs + 50)...2500, step: 10)
+                    ProfileMotorPicker(store: store)
+                    Stepper("Minimum: \(store.active.minUs) \(store.active.motor.unit)", value: minBinding,
+                            in: store.active.motor.allowedRange.lowerBound...(store.active.maxUs - 1), step: 10)
+                    Stepper("Maximum: \(store.active.maxUs) \(store.active.motor.unit)", value: maxBinding,
+                            in: (store.active.minUs + 1)...store.active.motor.allowedRange.upperBound, step: 10)
                     Button("Átnevezés") { renameText = store.active.name; showRename = true }
                 }
 
@@ -491,7 +514,7 @@ struct ProfilesSheet: View {
                         HStack {
                             Text(String(format: "%.2f m", pt.distance)).monospacedDigit()
                             Spacer()
-                            Text("\(pt.us) µs").monospacedDigit().foregroundStyle(.secondary)
+                            Text("\(pt.us) \(store.active.motor.unit)").monospacedDigit().foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button {

@@ -1,19 +1,36 @@
 import Foundation
+import Combine
 
 /// Egy kalibrációs pont: ezen a távolságon ennél a szervóértéknél éles a kép.
 struct CalPoint: Codable, Identifiable, Equatable {
     var id = UUID()
     var distance: Float   // méter
-    var us: Int           // szervó impulzus (µs)
+    var us: Int           // motorcélérték; a régi tárolási kulcs a kompatibilitás miatt marad
 }
 
 /// Lencseprofil: objektívenként saját kalibráció és szervóhatárok.
 struct LensProfile: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
+    var motor: MotorKind = .esp32
     var minUs: Int = 600
     var maxUs: Int = 2400
     var points: [CalPoint] = []
+
+    init(name: String, motor: MotorKind = .esp32) {
+        self.name = name
+        self.motor = motor
+        minUs = motor.defaultRange.lowerBound
+        maxUs = motor.defaultRange.upperBound
+    }
+
+    mutating func changeMotor(to motor: MotorKind) {
+        guard self.motor != motor else { return }
+        self.motor = motor
+        minUs = motor.defaultRange.lowerBound
+        maxUs = motor.defaultRange.upperBound
+        points.removeAll()
+    }
 
     var isCalibrated: Bool { points.count >= 2 }
 
@@ -44,6 +61,34 @@ struct LensProfile: Codable, Identifiable, Equatable {
     }
 }
 
+extension LensProfile {
+    private enum CodingKeys: String, CodingKey { case id, name, motor, minUs, maxUs, points }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        // Profiles written before PDMOVIE support contain ESP32 pulse widths.
+        motor = try values.decodeIfPresent(MotorKind.self, forKey: .motor) ?? .esp32
+        minUs = try values.decode(Int.self, forKey: .minUs)
+        maxUs = try values.decode(Int.self, forKey: .maxUs)
+        points = try values.decode([CalPoint].self, forKey: .points)
+        let range = motor.allowedRange
+        minUs = min(max(minUs, range.lowerBound), range.upperBound - 1)
+        maxUs = min(max(maxUs, minUs + 1), range.upperBound)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(motor, forKey: .motor)
+        try values.encode(minUs, forKey: .minUs)
+        try values.encode(maxUs, forKey: .maxUs)
+        try values.encode(points, forKey: .points)
+    }
+}
+
 /// Lencseprofilok tárolása (UserDefaults), aktív profil kezelése.
 final class ProfileStore: ObservableObject {
     @Published var profiles: [LensProfile] { didSet { save() } }
@@ -69,6 +114,7 @@ final class ProfileStore: ObservableObject {
             var first = LensProfile(name: "Alap objektív")
             if let data = UserDefaults.standard.data(forKey: "calibration.points"),
                let pts = try? JSONDecoder().decode([CalPoint].self, from: data) {
+                first = LensProfile(name: "Alap objektív", motor: .esp32)
                 first.points = pts
             }
             loaded = [first]

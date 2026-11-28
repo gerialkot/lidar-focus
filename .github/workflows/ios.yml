@@ -18,6 +18,14 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Motorprotokoll és profilkompatibilitás tesztelése
+        working-directory: ios
+        run: |
+          SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for group in d["devices"].values() for x in group if x["name"].startswith("iPhone")))')
+          xcodebuild -project LiDARFocus.xcodeproj -scheme LiDARFocus \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            CODE_SIGNING_ALLOWED=NO test
+
       - name: Fordítás (aláírás nélkül, a Sideloadly írja alá)
         working-directory: ios
         run: |
