@@ -12,6 +12,8 @@ targets:
       path: LiDARFocus/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Focus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         NSCameraUsageDescription: A kamera és a LiDAR kell a célpont követéséhez és a távolság méréséhez.
         NSBluetoothAlwaysUsageDescription: A Bluetooth kell az ESP32 vagy PDMOVIE élességállító motor vezérléséhez.
