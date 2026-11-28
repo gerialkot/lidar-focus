@@ -20,6 +20,7 @@ struct MotorConnectionSheet: View {
                     }
                     if !ble.connected && !ble.busy {
                         Button(ble.scanning ? "Keresés újra" : "Motor keresése") { ble.startScanning() }
+                            .accessibilityIdentifier("motor-scan")
                     }
                 }
 
@@ -65,7 +66,13 @@ struct MotorConnectionSheet: View {
             .navigationTitle("Motor csatlakoztatása")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Kész") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(ble.calibrating ? "Kalibráció kész" : "Kész") {
+                        if ble.calibrating { ble.finishCalibration() }
+                        if !ble.calibrating { dismiss() }
+                    }
+                    .disabled(ble.calibrating && !ble.calibrationCommandSent)
+                }
             }
             .confirmationDialog("A motor végigmozgatja az objektívet. Az aktív profil fókuszpontjait utána újra kell rögzíteni.",
                                 isPresented: $confirmCalibration, titleVisibility: .visible) {

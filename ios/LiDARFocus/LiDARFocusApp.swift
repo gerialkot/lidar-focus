@@ -76,6 +76,7 @@ struct ContentView: View {
             GeometryReader { geo in
                 ZStack {
                     ARCameraView(engine: engine)
+                        .allowsHitTesting(false)
                     TargetOverlay(engine: engine, size: geo.size)
                     if let r = dragRect {
                         RoundedRectangle(cornerRadius: 6)
@@ -198,11 +199,13 @@ struct ContentView: View {
                      color: ble.connected ? .green : .orange, chevron: true)
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("motor-settings")
             Spacer(minLength: 4)
             Button { showProfiles = true } label: {
                 Pill(icon: "camera.aperture", text: store.active.name, color: .amber, chevron: true)
             }
             .disabled(ble.calibrating)
+            .accessibilityIdentifier("profile-settings")
             Spacer(minLength: 4)
             Button { engine.clear() } label: {
                 Image(systemName: "xmark")
@@ -223,59 +226,73 @@ struct ContentView: View {
         return VStack(spacing: compact ? 10 : 14) {
             FocusBar(minUs: p.minUs, maxUs: p.maxUs, current: outputUs, marks: p.points.map(\.us), unit: p.motor.unit)
 
-            HStack(spacing: 8) {
-                ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
-                Button {
-                    let enabled = !engine.selfieMode
-                    engine.setSelfieMode(enabled)
-                    if enabled && p.isCalibrated { autoMode = true }
-                } label: {
-                    Label("Szelfi", systemImage: "person.crop.square")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 13)
-                        .foregroundStyle(engine.selfieMode ? Color.black : Color.white)
-                        .background(engine.selfieMode ? Color.amber : Color.white.opacity(0.08), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Szelfi")
-                .accessibilityValue(engine.selfieMode ? "Bekapcsolva" : "Kikapcsolva")
-            }
-            .disabled(ble.calibrating)
-
-            if autoMode {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                    Text(focusHint)
-                    Spacer()
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 10) {
-                    Image(systemName: "circle.dashed").foregroundStyle(.secondary)
-                    Slider(value: $manualUs, in: Double(p.minUs)...Double(p.maxUs), step: 1)
-                        .tint(.amber)
-                        .disabled(ble.calibrating)
-                    Image(systemName: "circle.circle").foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button(action: savePoint) {
-                        Label(engine.distance.map { String(format: "Rögzítés  %.2f m", $0) } ?? "Jelölj ki célpontot",
-                              systemImage: "plus.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
+            if ble.calibrating {
+                Label("Motor-kalibráció folyamatban", systemImage: "gearshape.2.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.amber)
+                Text("A fókuszvezérlés szünetel. Ha a motor már megállt, az alábbi gombbal folytathatod.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("A motor megállt – folytatás") { ble.finishCalibration() }
                     .buttonStyle(.borderedProminent)
                     .tint(.amber)
                     .foregroundStyle(.black)
-                    .disabled(engine.distance == nil || ble.calibrating)
+                    .disabled(!ble.calibrationCommandSent)
+            } else {
+                HStack(spacing: 8) {
+                    ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
+                    Button {
+                        let enabled = !engine.selfieMode
+                        engine.setSelfieMode(enabled)
+                        if enabled && p.isCalibrated { autoMode = true }
+                    } label: {
+                        Label("Szelfi", systemImage: "person.crop.square")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 13)
+                            .foregroundStyle(engine.selfieMode ? Color.black : Color.white)
+                            .background(engine.selfieMode ? Color.amber : Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Szelfi")
+                    .accessibilityValue(engine.selfieMode ? "Bekapcsolva" : "Kikapcsolva")
+                }
+                .disabled(ble.calibrating)
 
-                    Text(p.isCalibrated ? "\(p.points.count) pont" : "\(p.points.count)/2 pont")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(p.isCalibrated ? Color.secondary : Color.orange)
-                        .frame(width: 64)
+                if autoMode {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                        Text(focusHint)
+                        Spacer()
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "circle.dashed").foregroundStyle(.secondary)
+                        Slider(value: $manualUs, in: Double(p.minUs)...Double(p.maxUs), step: 1)
+                            .tint(.amber)
+                            .disabled(ble.calibrating)
+                        Image(systemName: "circle.circle").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button(action: savePoint) {
+                            Label(engine.distance.map { String(format: "Rögzítés  %.2f m", $0) } ?? "Jelölj ki célpontot",
+                                  systemImage: "plus.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.amber)
+                        .foregroundStyle(engine.distance == nil ? Color.white.opacity(0.55) : Color.black)
+                        .disabled(engine.distance == nil || ble.calibrating)
+
+                        Text(p.isCalibrated ? "\(p.points.count) pont" : "\(p.points.count)/2 pont")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(p.isCalibrated ? Color.secondary : Color.orange)
+                            .frame(width: 64)
+                    }
                 }
             }
         }
