@@ -4,9 +4,14 @@ import SceneKit
 
 @main
 struct LiDARFocusApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup {
             ContentView().preferredColorScheme(.dark)
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = scenePhase == .active }
+                .onChange(of: scenePhase) { _, phase in
+                    UIApplication.shared.isIdleTimerDisabled = phase == .active
+                }
         }
     }
 }
@@ -142,17 +147,17 @@ struct ContentView: View {
             guard autoMode, !ble.calibrating, ble.motor == store.active.motor,
                   let d, let us = store.active.us(for: d) else { return }
             outputUs = us
-            ble.send(us: us)
+            ble.send(us: us, range: store.active.minUs...store.active.maxUs)
         }
         .onChange(of: manualUs) { _, v in
             guard !autoMode, !ble.calibrating, ble.motor == store.active.motor else { return }
             outputUs = Int(v)
-            ble.send(us: Int(v))
+            ble.send(us: Int(v), range: store.active.minUs...store.active.maxUs)
         }
         .onChange(of: autoMode) { _, auto in
             if !auto && !ble.calibrating && ble.motor == store.active.motor {
                 outputUs = Int(manualUs)
-                ble.send(us: Int(manualUs), force: true)
+                ble.send(us: Int(manualUs), force: true, range: store.active.minUs...store.active.maxUs)
             }
         }
         .onChange(of: store.activeID) { _, _ in

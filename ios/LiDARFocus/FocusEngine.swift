@@ -8,7 +8,7 @@ enum TrackState: Equatable { case idle, tracking, searching }
 
 /// ARKit + LiDAR + Vision.
 /// - Ember: minden képkockán emberkeresés (Vision), a kijelölt személyt helyzet alapján azonosítja újra.
-///   Távolság: arc, ha látszik; különben csak az ember pixelei (ARKit személyszegmentálás).
+///   Távolság: szemvonal/felső arc; arc nélkül tartja a fókuszt, nem vált a törzsre.
 /// - Tárgy: Vision tárgykövető.
 /// Koordináták: "nyers" = a kamera fekvő képe, normalizált 0..1, bal felső origó.
 ///              "nézet" = a képernyő, normalizált 0..1, bal felső origó.
@@ -36,7 +36,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
         r.upperBodyOnly = false
         return r
     }()
-    private let faceRequest = VNDetectFaceRectanglesRequest()
+    private let faceRequest = VNDetectFaceLandmarksRequest()
     private var trackRequest: VNTrackObjectRequest?
 
     private var semantics: ARConfiguration.FrameSemantics = []
@@ -50,6 +50,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var faceRect: CGRect?
     private var humans: [CGRect] = []
     private var faces: [CGRect] = []
+    private var eyeRegions: [CGRect] = []
     private var active = false
     private var missed = 0
     private var frameCount = 0
@@ -98,6 +99,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.pending = nil
             self.humans = []
             self.faces = []
+            self.eyeRegions = []
             // Tracker observations are expressed in the oriented Vision image.
             // Recreate the tracker from its sensor-space region after rotation.
             if self.active, self.targetKind != .person, let rect = self.targetRect {
@@ -183,9 +185,20 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
         // 1) Ember- és arckeresés (30 Hz)
         if runDetect {
             let handler = VNImageRequestHandler(cvPixelBuffer: frame.capturedImage, orientation: cameraGeometry.visionOrientation)
-            try? handler.perform([humanRequest, faceRequest])
+            let detected = (try? handler.perform([humanRequest, faceRequest])) != nil
+            if detected {
             humans = (humanRequest.results ?? []).filter { $0.confidence > 0.4 }.map { cameraGeometry.rawRect(fromVision: $0.boundingBox) }
             faces = (faceRequest.results ?? []).map { cameraGeometry.rawRect(fromVision: $0.boundingBox) }
+            eyeRegions = (faceRequest.results ?? []).map { face in
+                let eyes = (face.landmarks?.leftEye?.normalizedPoints ?? [])
+                    + (face.landmarks?.rightEye?.normalizedPoints ?? [])
+                return cameraGeometry.rawRect(fromVision: HeadFocusRegion.eyes(in: face.boundingBox, landmarks: eyes))
+            }
+            } else {
+                humans = []
+                faces = []
+                eyeRegions = []
+            }
         }
 
         // 2) Új kijelölés
@@ -233,6 +246,10 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
                     targetRect = predicted
                     faceRect = nil
                     missed += 1
+                    if missed >= 15, selfieAcquisition.enabled {
+                        selfieAcquisition.trackingLost()
+                        releaseTracker()
+                    }
                 }
             case .person:
                 if let match = bestMatch(for: last, in: humans) {
@@ -269,16 +286,14 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
         // 4) Távolság (60 Hz) – csak ha a célpont látszik
         if active, missed == 0, let r = targetRect {
             var d: Float?
-            if targetKind == .face {
-                // Measure only a face confirmed in this frame, so the background
-                // does not move focus on the frame where the subject disappears.
-                if runDetect { d = sampleDepth(r, shrink: 0.4, useMask: false, percentile: 0.5, frame: frame) }
-            } else if targetKind == .person {
-                if let f = faceRect {
-                    d = sampleDepth(f, shrink: 0.4, useMask: false, percentile: 0.5, frame: frame)
+            if targetKind == .face || targetKind == .person {
+                // Only fresh, confirmed head/eye detections may drive human focus.
+                // A missing/invalid head measurement holds the lens, without a
+                // fallback to chest, hands or the background.
+                if runDetect, let face = faceRect,
+                   let index = faces.firstIndex(of: face), eyeRegions.indices.contains(index) {
+                    d = sampleDepth(eyeRegions[index], shrink: 0, useMask: false, percentile: 0.5, frame: frame)
                 }
-                if d == nil { d = sampleDepth(r, shrink: 0.15, useMask: true, percentile: 0.5, frame: frame) }
-                if d == nil { d = sampleDepth(r, shrink: 0.5, useMask: false, percentile: 0.3, frame: frame) }
             } else {
                 // Csak a tárgy mélységéhez közeli pontok számítanak, a mögötte lévő háttér nem húzza el
                 d = sampleDepth(r, shrink: 0.4, useMask: false, percentile: filtered == nil ? 0.3 : 0.5,
@@ -294,9 +309,10 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
         let tView = active ? targetRect?.applying(toView) : nil
         let fView = active ? faceRect?.applying(toView) : nil
         let pView = humans.map { $0.applying(toView) }
-        let st: TrackState = !active ? .idle : (missed > 6 ? .searching : .tracking)
+        let humanHeadMissing = targetKind != .object && (missed > 0 || faceRect == nil)
+        let st: TrackState = !active ? .idle : (missed > 6 || humanHeadMissing ? .searching : .tracking)
         let k = targetKind
-        let dist = active ? filtered : nil
+        let dist = active && !humanHeadMissing ? filtered : nil
         DispatchQueue.main.async {
             self.targetView = tView
             self.faceView = fView

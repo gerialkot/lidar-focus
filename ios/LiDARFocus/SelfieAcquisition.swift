@@ -16,4 +16,11 @@ struct SelfieAcquisition {
         acquired = true
         return face
     }
+
+    /// Brief occlusions retain the local tracker. A prolonged loss rearms
+    /// acquisition across the entire image, including the opposite edge.
+    mutating func trackingLost() {
+        guard enabled else { return }
+        acquired = false
+    }
 }

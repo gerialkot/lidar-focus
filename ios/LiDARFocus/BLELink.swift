@@ -40,6 +40,8 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var lastAck = Date.distantPast
     private var lastSent: Int?
     private var pending: Int?
+    private var motion = FocusMotion()
+    private var motionRange = MotorKind.pdmovie.allowedRange
     private var initialization: [Data] = []
     private var notificationSetup: Set<CBUUID> = []
     private var calibrationPending = false
@@ -49,7 +51,9 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
-        watchdog = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
+        let timer = Timer(timeInterval: 1 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
     }
 
     deinit { watchdog?.invalidate(); reconnectTask?.cancel() }
@@ -116,10 +120,14 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         state = "Kapcsolat bontva"
     }
 
-    func send(us: Int, force: Bool = false) {
+    func send(us: Int, force: Bool = false, range profileRange: ClosedRange<Int>? = nil) {
         guard connected, !calibrating else { return }
         let range = motor.allowedRange
-        let value = min(max(us, range.lowerBound), range.upperBound)
+        let lower = max(range.lowerBound, profileRange?.lowerBound ?? range.lowerBound)
+        let upper = min(range.upperBound, profileRange?.upperBound ?? range.upperBound)
+        guard lower <= upper else { return }
+        motionRange = lower...upper
+        let value = min(max(us, lower), upper)
         if !force && pending == nil {
             if case .position(let sending)? = inFlight, sending == value { return }
             if inFlight == nil && value == lastSent { return }
@@ -133,6 +141,7 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard connected, motor == .pdmovie, !calibrating else { return false }
         pending = nil
         lastSent = nil
+        motion.reset()
         calibrating = true
         calibrationCommandSent = false
         calibrationPending = true
@@ -160,9 +169,14 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             data = PDMovieProtocol.calibration
             inFlight = .calibration
         } else if connected, !calibrating, let value = pending {
-            pending = nil
-            data = motor.positionPacket(value)
-            inFlight = .position(value)
+            let step: Int
+            if motor == .pdmovie {
+                step = motion.next(target: value, range: motionRange, time: ProcessInfo.processInfo.systemUptime)
+                if motion.settled(at: value) { pending = nil }
+                if step == lastSent { return }
+            } else { step = value; pending = nil }
+            data = motor.positionPacket(step)
+            inFlight = .position(step)
         } else { return }
         inFlightSince = Date()
         p.writeValue(data, for: t, type: .withResponse)
@@ -179,7 +193,7 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if initialization.isEmpty { ready() }
         case .position(let value):
             if !calibrating { lastSent = value }
-            nextWrite = motor == .pdmovie ? max(Date(), inFlightSince.addingTimeInterval(0.1)) : Date()
+            nextWrite = motor == .pdmovie ? max(Date(), inFlightSince.addingTimeInterval(1 / 30.0)) : Date()
         case .calibration:
             calibrationCommandSent = true
             nextWrite = Date()
@@ -220,6 +234,7 @@ final class BLELink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         target = nil
         pending = nil
         lastSent = nil
+        motion.reset()
         initialization = []
         notificationSetup = []
         calibrationPending = false
