@@ -3,7 +3,7 @@ import Vision
 import UIKit
 import Combine
 
-enum TargetKind { case person, object }
+enum TargetKind { case person, object, face }
 enum TrackState: Equatable { case idle, tracking, searching }
 
 /// ARKit + LiDAR + Vision.
@@ -21,6 +21,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     @Published var kind: TargetKind = .person
     @Published var state: TrackState = .idle
     @Published var distance: Float?
+    @Published private(set) var selfieMode = false
 
     private let queue = DispatchQueue(label: "focus.engine", qos: .userInteractive)
     /// Az ARKit ide adja a képkockákat; a feldolgozás a `queue`-n fut. Ha az még foglalt, a képkocka eldobódik:
@@ -42,6 +43,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     private enum Pending { case tap(CGPoint), box(CGRect) }
     private var viewSize: CGSize = .zero
     private var cameraGeometry = CameraGeometry(interfaceOrientation: .portrait)
+    private var selfieAcquisition = SelfieAcquisition()
     private var pending: Pending?
     private var targetKind: TargetKind = .person
     private var targetRect: CGRect?
@@ -98,15 +100,17 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.faces = []
             // Tracker observations are expressed in the oriented Vision image.
             // Recreate the tracker from its sensor-space region after rotation.
-            if self.active, self.targetKind == .object, let rect = self.targetRect {
+            if self.active, self.targetKind != .person, let rect = self.targetRect {
                 self.makeTracker(rect)
             } else { self.releaseTracker() }
         }
     }
 
     func tap(at point: CGPoint, viewSize size: CGSize) {
+        selfieMode = false
         let norm = CGPoint(x: point.x / size.width, y: point.y / size.height)
         queue.async {
+            self.selfieAcquisition.setEnabled(false)
             self.viewSize = size
             self.pending = .tap(norm)
         }
@@ -114,28 +118,46 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Kézzel húzott keret (képernyő pontokban).
     func select(box r: CGRect, viewSize size: CGSize) {
+        selfieMode = false
         let norm = CGRect(x: r.minX / size.width, y: r.minY / size.height,
                           width: r.width / size.width, height: r.height / size.height)
         queue.async {
+            self.selfieAcquisition.setEnabled(false)
             self.viewSize = size
             self.pending = .box(norm)
         }
     }
 
     func clear() {
+        selfieMode = false
         queue.async {
-            self.active = false
-            self.releaseTracker()
-            self.targetRect = nil
-            self.faceRect = nil
-            self.filter.reset()
-            self.filtered = nil
-            DispatchQueue.main.async {
-                self.targetView = nil
-                self.faceView = nil
-                self.distance = nil
-                self.state = .idle
-            }
+            self.selfieAcquisition.setEnabled(false)
+            self.resetTracking()
+        }
+    }
+
+    func setSelfieMode(_ enabled: Bool) {
+        selfieMode = enabled
+        queue.async {
+            self.selfieAcquisition.setEnabled(enabled)
+            self.resetTracking()
+        }
+    }
+
+    private func resetTracking() {
+        active = false
+        pending = nil
+        missed = 0
+        releaseTracker()
+        targetRect = nil
+        faceRect = nil
+        filter.reset()
+        filtered = nil
+        DispatchQueue.main.async {
+            self.targetView = nil
+            self.faceView = nil
+            self.distance = nil
+            self.state = .idle
         }
     }
 
@@ -176,9 +198,38 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
+        if runDetect, let face = selfieAcquisition.firstFace(in: faces) {
+            targetKind = .face
+            targetRect = face
+            faceRect = face
+            active = true
+            missed = 0
+            filter.reset()
+            filtered = nil
+            makeTracker(face)
+        }
+
         // 3) Célpont frissítése
         if active, let last = targetRect, runDetect {
             switch targetKind {
+            case .face:
+                var predicted = last
+                if let req = trackRequest,
+                   (try? sequenceHandler.perform([req], on: frame.capturedImage, orientation: cameraGeometry.visionOrientation)) != nil,
+                   let observation = req.results?.first as? VNDetectedObjectObservation, observation.confidence > 0.3 {
+                    predicted = cameraGeometry.rawRect(fromVision: observation.boundingBox)
+                    req.inputObservation = observation
+                }
+                if let match = bestMatch(for: predicted, in: faces, allowWideSearch: false) {
+                    targetRect = match
+                    faceRect = match
+                    missed = 0
+                    trackRequest?.inputObservation = VNDetectedObjectObservation(boundingBox: cameraGeometry.visionRect(fromRaw: minSize(match)))
+                } else {
+                    targetRect = predicted
+                    faceRect = nil
+                    missed += 1
+                }
             case .person:
                 if let match = bestMatch(for: last, in: humans) {
                     targetRect = lerp(last, match, 0.6)
@@ -214,7 +265,11 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
         // 4) Távolság (60 Hz) – csak ha a célpont látszik
         if active, missed == 0, let r = targetRect {
             var d: Float?
-            if targetKind == .person {
+            if targetKind == .face {
+                // Measure only a face confirmed in this frame, so the background
+                // does not move focus on the frame where the subject disappears.
+                if runDetect { d = sampleDepth(r, shrink: 0.4, useMask: false, percentile: 0.5, frame: frame) }
+            } else if targetKind == .person {
                 if let f = faceRect {
                     d = sampleDepth(f, shrink: 0.4, useMask: false, percentile: 0.5, frame: frame)
                 }
@@ -411,13 +466,13 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Az előző helyhez legjobban illő ember: először átfedés, ha nincs, a legközelebbi.
-    private func bestMatch(for last: CGRect, in cands: [CGRect]) -> CGRect? {
+    private func bestMatch(for last: CGRect, in cands: [CGRect], allowWideSearch: Bool = true) -> CGRect? {
         guard !cands.isEmpty else { return nil }
         if let best = cands.max(by: { iou($0, last) < iou($1, last) }), iou(best, last) > 0.25 {
             return best
         }
         let lc = CGPoint(x: last.midX, y: last.midY)
-        let maxDist: CGFloat = missed > 0 ? 0.35 : 0.15
+        let maxDist: CGFloat = missed > 0 && allowWideSearch ? 0.35 : 0.15
         guard let near = cands.min(by: { dist($0, lc) < dist($1, lc) }) else { return nil }
         return dist(near, lc) < maxDist ? near : nil
     }

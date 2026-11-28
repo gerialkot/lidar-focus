@@ -18,7 +18,7 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
-      - name: Motorprotokoll és profilkompatibilitás tesztelése
+      - name: App- és felülettesztek
         working-directory: ios
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for group in d["devices"].values() for x in group if x["name"].startswith("iPhone")))')

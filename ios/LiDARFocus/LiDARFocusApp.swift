@@ -36,6 +36,7 @@ final class CameraPreviewController: UIViewController {
 
     override func loadView() {
         cameraView.automaticallyUpdatesLighting = false
+        cameraView.backgroundColor = .black
         view = cameraView
     }
 
@@ -130,6 +131,7 @@ struct ContentView: View {
                 .padding(.vertical, 6)
             }
         }
+        .background(Color.black.ignoresSafeArea())
         .onAppear {
             engine.start()
             ble.configure(motor: store.active.motor)
@@ -221,13 +223,30 @@ struct ContentView: View {
         return VStack(spacing: compact ? 10 : 14) {
             FocusBar(minUs: p.minUs, maxUs: p.maxUs, current: outputUs, marks: p.points.map(\.us), unit: p.motor.unit)
 
-            ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
-                .disabled(ble.calibrating)
+            HStack(spacing: 8) {
+                ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
+                Button {
+                    let enabled = !engine.selfieMode
+                    engine.setSelfieMode(enabled)
+                    if enabled && p.isCalibrated { autoMode = true }
+                } label: {
+                    Label("Szelfi", systemImage: "person.crop.square")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 13)
+                        .foregroundStyle(engine.selfieMode ? Color.black : Color.white)
+                        .background(engine.selfieMode ? Color.amber : Color.white.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Szelfi")
+                .accessibilityValue(engine.selfieMode ? "Bekapcsolva" : "Kikapcsolva")
+            }
+            .disabled(ble.calibrating)
 
             if autoMode {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
-                    Text(engine.state == .idle ? "Bökj a célpontra, vagy húzz keretet köré" : "Az élesség követi a célpontot")
+                    Text(focusHint)
                     Spacer()
                 }
                 .font(.footnote.weight(.medium))
@@ -263,6 +282,17 @@ struct ContentView: View {
         .padding(compact ? 12 : 16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.08)))
+    }
+
+    private var focusHint: String {
+        if engine.selfieMode {
+            switch engine.state {
+            case .idle: return "Várakozás az első arcra…"
+            case .searching: return "Az arc keresése…"
+            case .tracking: return "Az élesség követi az arcot"
+            }
+        }
+        return engine.state == .idle ? "Bökj a célpontra, vagy húzz keretet köré" : "Az élesség követi a célpontot"
     }
 }
 
@@ -313,10 +343,11 @@ struct DistanceReadout: View {
 
     private var subtitle: String {
         switch engine.state {
-        case .idle: return "BÖKJ VAGY HÚZZ KERETET"
-        case .searching: return "CÉLPONT KERESÉSE…"
+        case .idle: return engine.selfieMode ? "VÁRAKOZÁS ARCRA" : "BÖKJ VAGY HÚZZ KERETET"
+        case .searching: return engine.kind == .face ? "ARC KERESÉSE…" : "CÉLPONT KERESÉSE…"
         case .tracking:
             if engine.kind == .object { return "TÁRGY · LIDAR" }
+            if engine.kind == .face { return "ARC · LIDAR" }
             return engine.faceView != nil ? "ARC · LIDAR" : "EMBER · LIDAR"
         }
     }
@@ -325,7 +356,7 @@ struct DistanceReadout: View {
         switch engine.state {
         case .idle: return .white.opacity(0.7)
         case .searching: return .red
-        case .tracking: return engine.kind == .person ? .green : .amber
+        case .tracking: return engine.kind == .object ? .amber : .green
         }
     }
 }
@@ -401,7 +432,7 @@ struct TargetOverlay: View {
     private var color: Color {
         switch engine.state {
         case .searching: return .red
-        default: return engine.kind == .person ? .green : .amber
+        default: return engine.kind == .object ? .amber : .green
         }
     }
 
@@ -409,7 +440,7 @@ struct TargetOverlay: View {
         let d = engine.distance.map { String(format: " %.2f m", $0) } ?? ""
         switch engine.state {
         case .searching: return "KERESÉS"
-        default: return (engine.kind == .person ? (engine.faceView != nil ? "ARC" : "EMBER") : "TÁRGY") + d
+        default: return (engine.kind == .object ? "TÁRGY" : (engine.kind == .face || engine.faceView != nil ? "ARC" : "EMBER")) + d
         }
     }
 }
