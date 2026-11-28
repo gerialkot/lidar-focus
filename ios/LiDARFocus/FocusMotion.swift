@@ -20,7 +20,7 @@ struct FocusMotion {
         var remaining = min(max(time - previousTime, 0), 0.05)
         self.previousTime = time
         let speed = Double(max(1, range.upperBound - range.lowerBound)) * 2
-        let smoothTime = 0.18
+        let smoothTime = 0.10
         let omega = 2 / smoothTime
         while remaining > 0 {
             let dt = min(remaining, 1 / 120.0)

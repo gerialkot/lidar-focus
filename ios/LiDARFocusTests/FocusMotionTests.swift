@@ -2,6 +2,14 @@ import XCTest
 @testable import LiDARFocus
 
 final class FocusMotionTests: XCTestCase {
+    func testOrdinaryFocusCorrectionReachesNinetyPercentWithinTwoTenths() {
+        var motion = FocusMotion()
+        _ = motion.next(target: 5000, range: 0...16383, time: 0)
+        for i in 1...6 { _ = motion.next(target: 7000, range: 0...16383, time: Double(i) / 30) }
+        XCTAssertGreaterThanOrEqual(motion.position!, 6800)
+        XCTAssertLessThanOrEqual(motion.position!, 7000)
+    }
+
     func testUnknownPositionStartsOnlyAtExplicitTarget() {
         var motion = FocusMotion()
         XCTAssertNil(motion.position)

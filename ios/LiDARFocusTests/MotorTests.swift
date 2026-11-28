@@ -2,6 +2,35 @@ import XCTest
 @testable import LiDARFocus
 
 final class MotorTests: XCTestCase {
+    func testVersion07SavedProfilesAndActiveSelectionSurviveRepeatedLaunches() throws {
+        let defaults = UserDefaults.standard
+        let keys = ["lens.profiles", "lens.active", "calibration.points"]
+        let original = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, original) {
+                if let value { defaults.set(value, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+        }
+        let saved = Data("""
+        [{"id":"D6A9702E-20AD-4C83-BF70-671C7D20C811","name":"Mentett SMART",
+          "motor":"pdmovie","minUs":1200,"maxUs":14500,"points":[
+          {"id":"10000000-0000-0000-0000-000000000001","distance":0.75,"us":1400},
+          {"id":"10000000-0000-0000-0000-000000000002","distance":4,"us":13900}]},
+         {"id":"D6A9702E-20AD-4C83-BF70-671C7D20C812","name":"Másik objektív",
+          "motor":"esp32","minUs":700,"maxUs":2300,"points":[]}]
+        """.utf8)
+        let expected = try JSONDecoder().decode([LensProfile].self, from: saved)
+        defaults.set(saved, forKey: "lens.profiles")
+        defaults.set(expected[0].id.uuidString, forKey: "lens.active")
+        for _ in 0..<3 {
+            let store = ProfileStore()
+            XCTAssertEqual(store.profiles, expected)
+            XCTAssertEqual(store.activeID, expected[0].id)
+            XCTAssertEqual(store.active, expected[0])
+        }
+    }
+
     func testSMARTPacketsMatchWorkingController() {
         let fixtures: [(Int, String)] = [
             (0, "@100000071\n"),
