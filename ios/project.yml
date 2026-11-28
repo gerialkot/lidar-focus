@@ -18,20 +18,31 @@ targets:
         NSCameraUsageDescription: A kamera és a LiDAR kell a célpont követéséhez és a távolság méréséhez.
         NSBluetoothAlwaysUsageDescription: A Bluetooth kell az ESP32 vagy PDMOVIE élességállító motor vezérléséhez.
         UIRequiredDeviceCapabilities: [arkit]
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIStatusBarHidden: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: hu.lidarfocus.app
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.4"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.5"
+        CURRENT_PROJECT_VERSION: "2"
         CODE_SIGNING_ALLOWED: "NO"
   LiDARFocusTests:
     type: bundle.unit-test
     platform: iOS
     sources: [LiDARFocusTests]
+    dependencies:
+      - target: LiDARFocus
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+  LiDARFocusUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [LiDARFocusUITests]
     dependencies:
       - target: LiDARFocus
     settings:
@@ -45,5 +56,6 @@ schemes:
       targets:
         LiDARFocus: all
         LiDARFocusTests: [test]
+        LiDARFocusUITests: [test]
     test:
-      targets: [LiDARFocusTests]
+      targets: [LiDARFocusTests, LiDARFocusUITests]

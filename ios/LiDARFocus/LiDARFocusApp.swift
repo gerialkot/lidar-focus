@@ -16,15 +16,46 @@ extension Color {
 }
 
 /// Élő kamerakép az ARKit sessionből.
-struct ARCameraView: UIViewRepresentable {
-    let session: ARSession
-    func makeUIView(context: Context) -> ARSCNView {
-        let v = ARSCNView()
-        v.session = session
-        v.automaticallyUpdatesLighting = false
-        return v
+struct ARCameraView: UIViewControllerRepresentable {
+    let engine: FocusEngine
+
+    func makeUIViewController(context: Context) -> CameraPreviewController {
+        let controller = CameraPreviewController()
+        controller.cameraView.session = engine.session
+        controller.viewportChanged = { size, orientation in engine.updateViewport(size: size, orientation: orientation) }
+        return controller
     }
-    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+    func updateUIViewController(_ controller: CameraPreviewController, context: Context) {}
+}
+
+final class CameraPreviewController: UIViewController {
+    let cameraView = ARSCNView()
+    var viewportChanged: ((CGSize, UIInterfaceOrientation) -> Void)?
+    private var previousSize = CGSize.zero
+    private var previousOrientation = UIInterfaceOrientation.unknown
+
+    override func loadView() {
+        cameraView.automaticallyUpdatesLighting = false
+        view = cameraView
+    }
+
+    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); publishViewport() }
+    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); publishViewport() }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.publishViewport() }
+    }
+
+    private func publishViewport() {
+        guard let orientation = view.window?.windowScene?.interfaceOrientation,
+              orientation != .unknown, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let size = view.bounds.size
+        guard size != previousSize || orientation != previousOrientation else { return }
+        previousSize = size
+        previousOrientation = orientation
+        viewportChanged?(size, orientation)
+    }
 }
 
 struct ContentView: View {
@@ -43,7 +74,7 @@ struct ContentView: View {
         ZStack {
             GeometryReader { geo in
                 ZStack {
-                    ARCameraView(session: engine.session)
+                    ARCameraView(engine: engine)
                     TargetOverlay(engine: engine, size: geo.size)
                     if let r = dragRect {
                         RoundedRectangle(cornerRadius: 6)
@@ -55,6 +86,7 @@ struct ContentView: View {
                     }
                 }
                 .contentShape(Rectangle())
+                .onChange(of: geo.size) { _, _ in dragRect = nil }
                 // Bökés: ember vagy tárgy (a LiDAR mélység alapján körbehatárolva). Húzás: keret a tárgy köré.
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -76,14 +108,27 @@ struct ContentView: View {
             }
             .ignoresSafeArea()
 
-            VStack(spacing: 10) {
-                topBar
-                DistanceReadout(engine: engine)
-                Spacer()
-                bottomPanel
+            GeometryReader { geo in
+                let landscape = geo.size.width > geo.size.height
+                VStack(spacing: 10) {
+                    topBar
+                    if landscape {
+                        HStack(alignment: .bottom, spacing: 24) {
+                            DistanceReadout(engine: engine)
+                            Spacer(minLength: 0)
+                            bottomPanel(compact: true)
+                                .frame(width: min(380, geo.size.width * 0.5))
+                        }
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                    } else {
+                        DistanceReadout(engine: engine)
+                        Spacer()
+                        bottomPanel()
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
         }
         .onAppear {
             engine.start()
@@ -171,9 +216,9 @@ struct ContentView: View {
 
     // MARK: - Alsó panel
 
-    private var bottomPanel: some View {
+    private func bottomPanel(compact: Bool = false) -> some View {
         let p = store.active
-        return VStack(spacing: 14) {
+        return VStack(spacing: compact ? 10 : 14) {
             FocusBar(minUs: p.minUs, maxUs: p.maxUs, current: outputUs, marks: p.points.map(\.us), unit: p.motor.unit)
 
             ModeSwitch(autoMode: $autoMode, autoEnabled: p.isCalibrated)
@@ -215,7 +260,7 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(16)
+        .padding(compact ? 12 : 16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.08)))
     }

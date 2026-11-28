@@ -24,7 +24,20 @@ jobs:
           SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for group in d["devices"].values() for x in group if x["name"].startswith("iPhone")))')
           xcodebuild -project LiDARFocus.xcodeproj -scheme LiDARFocus \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            CODE_SIGNING_ALLOWED=NO test
+            -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO test
+
+      - name: Tájolási képernyőképek exportálása
+        if: always()
+        continue-on-error: true
+        working-directory: ios
+        run: xcrun xcresulttool export attachments --path TestResults.xcresult --output-path TestAttachments
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiDARFocus-orientation-checks
+          path: ios/TestAttachments
+          if-no-files-found: ignore
 
       - name: Fordítás (aláírás nélkül, a Sideloadly írja alá)
         working-directory: ios

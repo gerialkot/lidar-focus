@@ -57,7 +57,7 @@ struct MotorConnectionSheet: View {
                     Section {
                         Text("A vezérlés közvetlenül az iPhone Bluetooth-kapcsolatán működik. A kijelzett érték a kért motorhelyzet; a motor nem ad vissza mért pozíciót ebben a vezérlésben.")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Text("A motor saját autofókusza kapcsolódáskor szünetelhet. A Kapcsolat bontása gombbal átadhatod neki a vezérlést.")
+                        Text("A saját AF végállásban automatikusan bekapcsolhat. Az appos vezérléshez állítsd a motort tisztán kézi módba: a motor gombját háromszor röviden nyomd meg.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

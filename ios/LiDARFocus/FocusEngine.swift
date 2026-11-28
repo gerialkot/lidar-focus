@@ -1,5 +1,7 @@
 import ARKit
 import Vision
+import UIKit
+import Combine
 
 enum TargetKind { case person, object }
 enum TrackState: Equatable { case idle, tracking, searching }
@@ -39,6 +41,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var semantics: ARConfiguration.FrameSemantics = []
     private enum Pending { case tap(CGPoint), box(CGRect) }
     private var viewSize: CGSize = .zero
+    private var cameraGeometry = CameraGeometry(interfaceOrientation: .portrait)
     private var pending: Pending?
     private var targetKind: TargetKind = .person
     private var targetRect: CGRect?
@@ -83,6 +86,23 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     // MARK: - Vezérlés
+
+    func updateViewport(size: CGSize, orientation: UIInterfaceOrientation) {
+        guard size.width > 0, size.height > 0, orientation != .unknown else { return }
+        queue.async {
+            self.viewSize = size
+            guard self.cameraGeometry.interfaceOrientation != orientation else { return }
+            self.cameraGeometry = CameraGeometry(interfaceOrientation: orientation)
+            self.pending = nil
+            self.humans = []
+            self.faces = []
+            // Tracker observations are expressed in the oriented Vision image.
+            // Recreate the tracker from its sensor-space region after rotation.
+            if self.active, self.targetKind == .object, let rect = self.targetRect {
+                self.makeTracker(rect)
+            } else { self.releaseTracker() }
+        }
+    }
 
     func tap(at point: CGPoint, viewSize size: CGSize) {
         let norm = CGPoint(x: point.x / size.width, y: point.y / size.height)
@@ -135,15 +155,15 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func process(_ frame: ARFrame) {
         guard viewSize != .zero else { return }
         frameCount += 1
-        let toView = frame.displayTransform(for: .portrait, viewportSize: viewSize)
+        let toView = frame.displayTransform(for: cameraGeometry.interfaceOrientation, viewportSize: viewSize)
         let runDetect = frameCount % 2 == 0 || pending != nil
 
         // 1) Ember- és arckeresés (30 Hz)
         if runDetect {
-            let handler = VNImageRequestHandler(cvPixelBuffer: frame.capturedImage, orientation: .right)
+            let handler = VNImageRequestHandler(cvPixelBuffer: frame.capturedImage, orientation: cameraGeometry.visionOrientation)
             try? handler.perform([humanRequest, faceRequest])
-            humans = (humanRequest.results ?? []).filter { $0.confidence > 0.4 }.map { rawRect(fromVision: $0.boundingBox) }
-            faces = (faceRequest.results ?? []).map { rawRect(fromVision: $0.boundingBox) }
+            humans = (humanRequest.results ?? []).filter { $0.confidence > 0.4 }.map { cameraGeometry.rawRect(fromVision: $0.boundingBox) }
+            faces = (faceRequest.results ?? []).map { cameraGeometry.rawRect(fromVision: $0.boundingBox) }
         }
 
         // 2) Új kijelölés
@@ -173,10 +193,10 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
             case .object:
                 var ok = false
                 if let req = trackRequest,
-                   (try? sequenceHandler.perform([req], on: frame.capturedImage, orientation: .right)) != nil,
+                   (try? sequenceHandler.perform([req], on: frame.capturedImage, orientation: cameraGeometry.visionOrientation)) != nil,
                    let obs = req.results?.first as? VNDetectedObjectObservation, obs.confidence > 0.3 {
                     req.inputObservation = obs
-                    targetRect = rawRect(fromVision: obs.boundingBox)
+                    targetRect = cameraGeometry.rawRect(fromVision: obs.boundingBox)
                     ok = true
                 }
                 if ok {
@@ -264,7 +284,7 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func makeTracker(_ r: CGRect) {
         releaseTracker()
         let req = VNTrackObjectRequest(detectedObjectObservation:
-            VNDetectedObjectObservation(boundingBox: visionRect(fromRaw: minSize(r))))
+            VNDetectedObjectObservation(boundingBox: cameraGeometry.visionRect(fromRaw: minSize(r))))
         req.trackingLevel = .accurate
         trackRequest = req
     }
@@ -461,16 +481,6 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
 }
 
 // MARK: - Geometria segédfüggvények
-
-/// Vision (álló kép, .right orientáció, bal alsó origó) <-> nyers kamerakép (bal felső origó).
-/// A leképezés önmaga inverze, így mindkét irányba ugyanaz.
-private func rawRect(fromVision r: CGRect) -> CGRect {
-    CGRect(x: 1 - r.maxY, y: 1 - r.maxX, width: r.height, height: r.width)
-}
-
-private func visionRect(fromRaw r: CGRect) -> CGRect {
-    CGRect(x: 1 - r.maxY, y: 1 - r.maxX, width: r.height, height: r.width)
-}
 
 private let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
