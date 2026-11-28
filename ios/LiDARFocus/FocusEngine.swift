@@ -214,17 +214,21 @@ final class FocusEngine: NSObject, ObservableObject, ARSessionDelegate {
             switch targetKind {
             case .face:
                 var predicted = last
+                var tracked = false
                 if let req = trackRequest,
                    (try? sequenceHandler.perform([req], on: frame.capturedImage, orientation: cameraGeometry.visionOrientation)) != nil,
                    let observation = req.results?.first as? VNDetectedObjectObservation, observation.confidence > 0.3 {
                     predicted = cameraGeometry.rawRect(fromVision: observation.boundingBox)
                     req.inputObservation = observation
+                    tracked = true
                 }
                 if let match = bestMatch(for: predicted, in: faces, allowWideSearch: false) {
                     targetRect = match
                     faceRect = match
                     missed = 0
-                    trackRequest?.inputObservation = VNDetectedObjectObservation(boundingBox: cameraGeometry.visionRect(fromRaw: minSize(match)))
+                    // Keep the tracker's observation identity between frames;
+                    // creating a new one every detection can restart tracking.
+                    if !tracked || (frameCount % 30 == 0 && iou(predicted, match) < 0.5) { makeTracker(match) }
                 } else {
                     targetRect = predicted
                     faceRect = nil
